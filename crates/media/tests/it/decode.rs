@@ -349,8 +349,9 @@ fn av1_mkv() {
 }
 
 #[test]
+#[cfg(feature = "patent-codecs")]
 fn video_feed_follows_the_clock() {
-    let mut feed = deckcraft_media::VideoFeed::new(fixture("clip-vp9.webm")).expect("feed");
+    let mut feed = deckcraft_media::VideoFeed::new(fixture("clip-h264.mov")).expect("feed");
     assert_eq!(feed.size(), (64, 48));
     let t = Duration::from_secs(5);
     assert!(feed.frame_at_blocking(0.0, t).is_some_and(|f| f.time == 0.0));
