@@ -7,7 +7,7 @@
 use std::io::Cursor;
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_EAC3, CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
@@ -72,6 +72,7 @@ impl AsRef<[u8]> for Shared {
 /// Decode the audio of `bytes` (an audio file, or the audio track of a video) to PCM.
 pub fn decode(bytes: &Bytes) -> Result<Pcm> {
     match Container::sniff(bytes) {
+        Container::Adts if !cfg!(feature = "patent-codecs") && bytes.len() >= 7 => Err(MediaError::CodecDisabled),
         Container::Asf => Err(MediaError::Unsupported("Windows Media Audio (WMA)".into())),
         Container::Ogg => match decode_ogg_opus(bytes) {
             Some(r) => r,
@@ -189,6 +190,7 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
         other => sym_err(other),
     })?;
     let mut format = probed.format;
+    require_symphonia_codecs(format.tracks())?;
     let codecs = symphonia::default::get_codecs();
     // The first track we can decode (a video's audio track follows its video track).
     let (track_id, mut decoder) = format
@@ -264,20 +266,32 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
     Ok(Pcm { rate, channels: channels.max(1), samples: out })
 }
 
+fn require_symphonia_codecs(tracks: &[symphonia::core::formats::Track]) -> Result<()> {
+    if !cfg!(feature = "patent-codecs") && tracks.iter().any(|t| matches!(t.codec_params.codec, CODEC_TYPE_AAC | CODEC_TYPE_EAC3)) {
+        return Err(MediaError::CodecDisabled);
+    }
+    Ok(())
+}
+
+type AudioHeader = (String, u32, u16, Option<u64>);
+
 /// Sample rate, channels and frame count from symphonia's container probe (no decoding).
-pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str) -> Option<(String, u32, u16, Option<u64>)> {
+pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str, require_codecs: bool) -> Result<Option<AudioHeader>> {
     let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
     if ext != "unknown" {
         hint.with_extension(ext);
     }
     let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).ok()?;
+    let Ok(probed) = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()) else { return Ok(None) };
+    if require_codecs {
+        require_symphonia_codecs(probed.format.tracks())?;
+    }
     let codecs = symphonia::default::get_codecs();
-    let t = probed.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?;
+    let Some(t) = probed.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL) else { return Ok(None) };
     let p = &t.codec_params;
     let name = codecs.get_codec(p.codec).map(|d| d.short_name.to_string()).unwrap_or_else(|| "unknown".into());
-    Some((name, p.sample_rate.unwrap_or(0), p.channels.map(|c| c.count() as u16).unwrap_or(0), p.n_frames))
+    Ok(Some((name, p.sample_rate.unwrap_or(0), p.channels.map(|c| c.count() as u16).unwrap_or(0), p.n_frames)))
 }
 
 /// Interleaved PCM resampled (linear) to `rate`.

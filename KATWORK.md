@@ -16,6 +16,13 @@ Based on DeckCraft by the ArtCraft team (https://github.com/storytold/deckcraft)
 |---|---|
 | `chore(katwork): remove the ArtCraft marks` | not proposed upstream (the brand terms let a fork that proposes changes keep the marks; this one is a distributed modified version) |
 
+## Codec profile
+
+KatWork builds `deckcraft-cli` and `deckcraft-web` with `--no-default-features`. The default-on
+`patent-codecs` feature keeps H.264, HEVC and AAC decoding available in ordinary DeckCraft builds.
+The KatWork profile refuses files with these codecs and leaves existing deck metadata readable.
+`scripts/katwork-profile.sh` checks the native and browser dependency graphs.
+
 ## The marks
 
 The ArtCraft name, wordmark and logos are trademarks of the ArtCraft Team and are not covered by the app's licence. This fork

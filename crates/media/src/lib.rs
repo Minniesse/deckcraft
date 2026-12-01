@@ -39,6 +39,8 @@ pub type Bytes = Arc<Vec<u8>>;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum MediaError {
+    #[error("codec not available in this build")]
+    CodecDisabled,
     #[error("{0} isn't supported")]
     Unsupported(String),
     #[error("the media can't be read: {0}")]

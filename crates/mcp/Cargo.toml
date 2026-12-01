@@ -8,6 +8,10 @@ description = "DeckCraft MCP server: JSON-RPC 2.0 over stdio, driving a running 
 [lints]
 workspace = true
 
+[features]
+default = ["patent-codecs"]
+patent-codecs = ["deckcraft-engine/patent-codecs"]
+
 [dependencies]
 craft-mcp-server = { workspace = true }
 deckcraft-engine = { workspace = true }

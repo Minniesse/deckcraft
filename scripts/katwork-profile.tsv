@@ -1,0 +1,6 @@
+deckcraft-cli native - craft-video/h264-decode present
+deckcraft-cli native - craft-video/hevc-decode present
+deckcraft-cli native - symphonia-codec-aac present
+deckcraft-web wasm32 - craft-video/h264-decode present
+deckcraft-web wasm32 - craft-video/hevc-decode present
+deckcraft-web wasm32 - symphonia-codec-aac present

@@ -10,6 +10,10 @@ default-run = "deckcraft"
 [lints]
 workspace = true
 
+[features]
+default = ["patent-codecs"]
+patent-codecs = ["deckcraft-ui-egui/patent-codecs"]
+
 [dependencies]
 deckcraft-engine = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
