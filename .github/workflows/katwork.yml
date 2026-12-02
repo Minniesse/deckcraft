@@ -24,7 +24,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - run: rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
       - name: Check codec features in both KatWork build graphs
-        run: bash scripts/katwork-profile.sh
+        run: |
+          bash scripts/test-katwork-profile.sh
+          bash scripts/katwork-profile.sh
       - name: Exercise the codec gate
         run: |
           set -o pipefail
