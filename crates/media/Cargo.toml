@@ -14,7 +14,7 @@ patent-codecs = ["craft-video/h264-decode", "craft-video/hevc-decode", "symphoni
 
 [dependencies]
 # Containers (MP4/MOV, Matroska/WebM, Ogg), the Opus decoder and the video decoders, shared with the other Craft apps.
-craft-media = { workspace = true, features = ["isobmff", "matroska", "ogg"] }
+craft-media = { workspace = true, features = ["avi", "isobmff", "matroska", "mpegts", "ogg"] }
 craft-audio = { workspace = true }
 craft-video = { workspace = true }
 thiserror = { workspace = true }

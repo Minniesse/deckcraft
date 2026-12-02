@@ -66,6 +66,10 @@ pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
 
 fn probe_inner(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
     let c = Container::sniff(bytes);
+    #[cfg(not(feature = "patent-codecs"))]
+    if require_codecs && c == Container::Unknown && excluded_other_stream(bytes) {
+        return Err(MediaError::CodecDisabled);
+    }
     let mut info = match c {
         Container::Mp4 => probe_mp4(bytes, require_codecs)?,
         Container::Matroska => probe_mkv(bytes, require_codecs)?,
@@ -94,6 +98,55 @@ fn probe_inner(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
         }
     }
     Ok(info)
+}
+
+#[cfg(not(feature = "patent-codecs"))]
+fn excluded_other_stream(bytes: &[u8]) -> bool {
+    use craft_media::{CodecId, avi, mpegts};
+
+    let excluded = |codec| {
+        matches!(
+            codec,
+            CodecId::H264 | CodecId::Hevc | CodecId::Aac | CodecId::Ac3 | CodecId::Eac3 | CodecId::ProRes | CodecId::Dnxhd | CodecId::Mpeg2Video
+        )
+    };
+    if avi::sniff(bytes) {
+        return avi::open(bytes).is_ok_and(|avi| avi.streams.iter().any(|stream| excluded(stream.codec_params().codec)));
+    }
+    if mpegts::sniff(bytes).is_some() {
+        return mpegts::open(bytes).is_ok_and(|file| file.streams.iter().any(|stream| excluded(stream.codec.codec_id())));
+    }
+    if bytes.len() >= 7 && bytes.starts_with(&[0x0b, 0x77]) {
+        return true;
+    }
+    let head = &bytes[..bytes.len().min(64 * 1024)];
+    let zeros = head.iter().take_while(|&&byte| byte == 0).count();
+    if zeros < 2 || head.get(zeros) != Some(&1) {
+        return false;
+    }
+    // Require a pair of parameter sets in the Annex B prefix to distinguish video from
+    // other data that happens to start with the same start code.
+    let mut avc = [false; 2];
+    let mut hevc = [false; 2];
+    for nal in craft_media::bitstream::annexb_nals(head) {
+        let [first, second, ..] = *nal else { continue };
+        if first & 0x80 != 0 {
+            continue;
+        }
+        match first & 0x1f {
+            7 => avc[0] = true,
+            8 => avc[1] = true,
+            _ => {}
+        }
+        if second & 7 != 0 {
+            match (first >> 1) & 0x3f {
+                33 => hevc[0] = true,
+                34 => hevc[1] = true,
+                _ => {}
+            }
+        }
+    }
+    avc == [true; 2] || hevc == [true; 2]
 }
 
 fn codec_label(short: &str) -> String {
