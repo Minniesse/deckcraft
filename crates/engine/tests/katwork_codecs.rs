@@ -38,6 +38,12 @@ fn patent_codecs_are_refused_cleanly() {
         ("insert.audio", "เสียง AAC.m4a", AAC),
         ("transition.sound", "เสียง เปลี่ยนภาพ.m4a", AAC),
         ("insert.audio", "เสียง ADTS.aac", include_bytes!("../../media/tests/fixtures/tone.aac")),
+        ("insert.audio", "เสียง Dolby.ac3", include_bytes!("../../media/tests/fixtures/tone.ac3")),
+        ("insert.audio", "เสียง Dolby Plus.eac3", include_bytes!("../../media/tests/fixtures/tone.eac3")),
+        ("insert.video", "คลิป AVC.avi", include_bytes!("../../media/tests/fixtures/clip-h264.avi")),
+        ("insert.video", "คลิป HEVC.ts", include_bytes!("../../media/tests/fixtures/clip-hevc.ts")),
+        ("insert.video", "คลิป AVC.h264", include_bytes!("../../media/tests/fixtures/clip-h264.h264")),
+        ("insert.video", "คลิป HEVC.hevc", include_bytes!("../../media/tests/fixtures/clip-hevc.hevc")),
         ("insert.video", "คลิป ProRes.mov", &entry(include_bytes!("../../media/tests/fixtures/clip-h264.mov"), b"apcn")),
     ];
     let mut failures = Vec::new();
@@ -65,6 +71,7 @@ fn royalty_free_codecs_still_work() {
     assert_eq!(info.audio.expect("audio").codec, "Opus");
     let frame = video::VideoDecoder::open(webm.clone()).expect("open").next_frame().expect("decode").expect("frame");
     assert_eq!(frame.rgba.len(), 64 * 48 * 4);
+    assert!(frame.rgba.chunks_exact(4).any(|pixel| pixel[..3] != frame.rgba[..3]), "the VP9 gradient should have more than one colour");
     for bytes in [webm, Arc::new(ALAC.to_vec())] {
         let pcm = audio::decode(&bytes).expect("decode");
         assert!((0..pcm.frames()).any(|i| pcm.at(i, 0).abs() > 0.05));
