@@ -934,9 +934,11 @@ dependencies = [
 [[package]]
 name = "craft-audio"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890#010702ee9b030844c852939095b1da0d0656a890"
+source = "git+https://github.com/Minniesse/craft-libs?rev=5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff#5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff"
 dependencies = [
  "craft-media",
+ "craft-xml 0.1.0 (git+https://github.com/Minniesse/craft-libs?rev=5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff)",
+ "log",
  "thiserror 2.0.21",
 ]
 
@@ -972,7 +974,7 @@ name = "craft-drawingml"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "kurbo",
  "log",
  "serde",
@@ -1017,7 +1019,7 @@ dependencies = [
 [[package]]
 name = "craft-media"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890#010702ee9b030844c852939095b1da0d0656a890"
+source = "git+https://github.com/Minniesse/craft-libs?rev=5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff#5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1048,7 +1050,7 @@ name = "craft-opc"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "craft-zip 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "log",
  "thiserror 2.0.21",
@@ -1070,7 +1072,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a0
 dependencies = [
  "craft-drawingml",
  "craft-opc",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "kurbo",
  "log",
  "serde",
@@ -1137,7 +1139,7 @@ dependencies = [
 [[package]]
 name = "craft-video"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890#010702ee9b030844c852939095b1da0d0656a890"
+source = "git+https://github.com/Minniesse/craft-libs?rev=5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff#5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff"
 dependencies = [
  "craft-media",
  "rav1e",
@@ -1163,6 +1165,16 @@ source = "git+https://github.com/storytold/craft-libs?rev=fd5e2feff6ea25bed371a9
 dependencies = [
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "craft-xml"
+version = "0.1.0"
+source = "git+https://github.com/Minniesse/craft-libs?rev=5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff#5a0c5a70a98944aa389a77a4e15a9cdbfa7a35ff"
+dependencies = [
+ "quick-xml 0.41.0",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1454,7 +1466,7 @@ dependencies = [
  "craft-drawingml",
  "craft-opc",
  "craft-pptx",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1)",
  "deckcraft-color",
  "deckcraft-engine",
  "deckcraft-geom",
