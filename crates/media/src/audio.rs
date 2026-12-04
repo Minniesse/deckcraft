@@ -189,7 +189,7 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
     let opts = FormatOptions { enable_gapless: true, ..Default::default() };
     let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).map_err(|e| match e {
         #[cfg(not(feature = "patent-codecs"))]
-        _ if disabled_raw_frame(bytes) => MediaError::CodecDisabled,
+        SymError::Unsupported(_) if disabled_raw_frame(bytes) => MediaError::CodecDisabled,
         SymError::Unsupported(_) => MediaError::Unsupported("this audio format".into()),
         other => sym_err(other),
     })?;
@@ -319,12 +319,16 @@ pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str, require_codecs: bool) ->
         hint.with_extension(ext);
     }
     let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let Ok(probed) = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()) else {
+    let probed = match symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()) {
+        Ok(probed) => probed,
         #[cfg(not(feature = "patent-codecs"))]
-        if require_codecs && disabled_raw_frame(bytes) {
-            return Err(MediaError::CodecDisabled);
+        Err(error) if require_codecs && disabled_raw_frame(bytes) => {
+            return Err(match error {
+                SymError::Unsupported(_) => MediaError::CodecDisabled,
+                other => sym_err(other),
+            });
         }
-        return Ok(None);
+        Err(_) => return Ok(None),
     };
     if require_codecs {
         require_symphonia_codecs(probed.format.tracks())?;
