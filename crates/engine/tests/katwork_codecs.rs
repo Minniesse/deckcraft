@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use deckcraft_engine::{Session, cmd::base64_encode};
-use deckcraft_media::{audio, probe, video};
+use deckcraft_media::{MediaError, audio, probe, video};
 use serde_json::json;
 
 const AVC: &[u8] = include_bytes!("../../media/tests/fixtures/clip-h264.mp4");
@@ -101,6 +101,8 @@ fn an_existing_deck_opens_and_refuses_codec_dependent_commands() {
 fn a_vorbis_import_wins_over_raw_codec_signatures() {
     // The tone and prefixes reproduce the Craft Libraries reduced-reader regression fixtures.
     let tone = include_bytes!("../../media/tests/fixtures/katwork-tone.ogg");
+    let page_segments = 27 + usize::from(tone[26]);
+    let first_page = page_segments + tone[27..page_segments].iter().map(|&size| usize::from(size)).sum::<usize>();
     let mut session = Session::with_new();
     let mut failures = Vec::new();
     for (name, prefix) in
@@ -118,6 +120,13 @@ fn a_vorbis_import_wins_over_raw_codec_signatures() {
         let truncated = probe(&Arc::new(prefix.to_vec()));
         if matches!(truncated, Err(ref error) if error.to_string() == DISABLED) {
             failures.push(format!("{name}: an incomplete frame was called a disabled codec"));
+        }
+        // Keep the raw header's advertised frame length available, but truncate the Ogg stream after its identification page.
+        let damaged = Arc::new([&prefix[..], &[0; 128], &tone[..first_page]].concat());
+        for (operation, result) in [("probe", probe(&damaged).map(|_| ())), ("decode", audio::decode(&damaged).map(|_| ()))] {
+            if !matches!(result, Err(MediaError::Corrupt(_))) {
+                failures.push(format!("{name}: {operation} of the truncated Ogg stream returned {result:?}"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
