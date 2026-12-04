@@ -74,6 +74,15 @@ pub enum Container {
 /// The ASF header object GUID (30 26 B2 75 8E 66 CF 11 A6 D9 00 AA 00 62 CE 6C).
 pub(crate) const ASF_HEADER: [u8; 16] = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C];
 
+fn after_id3(mut bytes: &[u8]) -> &[u8] {
+    while bytes.starts_with(b"ID3") {
+        let Some(size) = bytes.get(6..10) else { return &[] };
+        let size = size.iter().fold(0usize, |acc, &byte| (acc << 7) | usize::from(byte & 0x7f));
+        bytes = bytes.get(10 + size..).unwrap_or(&[]);
+    }
+    bytes
+}
+
 impl Container {
     pub fn sniff(b: &[u8]) -> Container {
         let at = |o: usize, m: &[u8]| b.get(o..o + m.len()) == Some(m);
@@ -97,12 +106,7 @@ impl Container {
             // ID3v2 is followed by MP3 frames (or, rarely, ADTS). The chain of tags is walked
             // iteratively — a crafted file can carry thousands of empty tags — and only the
             // bytes after the last one are sniffed.
-            let mut rest = b;
-            while rest.starts_with(b"ID3") {
-                let size = rest.get(6..10).map(|s| s.iter().fold(0usize, |a, &x| (a << 7) | (x & 0x7f) as usize)).unwrap_or(0);
-                rest = rest.get(10 + size..).unwrap_or(&[]);
-            }
-            match Container::sniff(rest) {
+            match Container::sniff(after_id3(b)) {
                 Container::Adts => Container::Adts,
                 _ => Container::Mp3,
             }

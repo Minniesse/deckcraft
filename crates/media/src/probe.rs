@@ -73,7 +73,6 @@ fn probe_inner(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
     let mut info = match c {
         Container::Mp4 => probe_mp4(bytes, require_codecs)?,
         Container::Matroska => probe_mkv(bytes, require_codecs)?,
-        Container::Adts if require_codecs && !cfg!(feature = "patent-codecs") && bytes.len() >= 7 => return Err(MediaError::CodecDisabled),
         Container::Asf => probe_asf(bytes)?,
         Container::Ogg => probe_ogg(bytes).unwrap_or_else(|| MediaInfo { container: "ogg", ..Default::default() }),
         _ => MediaInfo { container: c.name(), ..Default::default() },
@@ -81,7 +80,9 @@ fn probe_inner(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
     if info.audio.is_none() && info.video.is_none() || info.audio.as_ref().is_some_and(|a| a.sample_rate == 0) {
         // Plain audio files (and anything our demuxers didn't describe): symphonia's probe.
         // Symphonia opens an MP4 wherever its probe finds an `ftyp` (after leading ID3v2 tags too); other known containers (a WAV's audio bytes can spell an `ftyp`) skip the check.
-        if matches!(c, Container::Mp4 | Container::Unknown | Container::Mp3) && !crate::mp4guard::probe_fits(bytes) {
+        if (matches!(c, Container::Mp4 | Container::Unknown | Container::Mp3) || c == Container::Adts && !cfg!(feature = "patent-codecs"))
+            && !crate::mp4guard::probe_fits(bytes)
+        {
             return Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()));
         }
         let (codec, rate, channels, frames) = std::panic::catch_unwind(|| crate::audio::probe_symphonia(bytes, c.name(), require_codecs))
@@ -115,9 +116,6 @@ fn excluded_other_stream(bytes: &[u8]) -> bool {
     }
     if mpegts::sniff(bytes).is_some() {
         return mpegts::open(bytes).is_ok_and(|file| file.streams.iter().any(|stream| excluded(stream.codec.codec_id())));
-    }
-    if bytes.len() >= 7 && bytes.starts_with(&[0x0b, 0x77]) {
-        return true;
     }
     let head = &bytes[..bytes.len().min(64 * 1024)];
     let zeros = head.iter().take_while(|&&byte| byte == 0).count();

@@ -72,7 +72,6 @@ impl AsRef<[u8]> for Shared {
 /// Decode the audio of `bytes` (an audio file, or the audio track of a video) to PCM.
 pub fn decode(bytes: &Bytes) -> Result<Pcm> {
     match Container::sniff(bytes) {
-        Container::Adts if !cfg!(feature = "patent-codecs") && bytes.len() >= 7 => Err(MediaError::CodecDisabled),
         Container::Asf => Err(MediaError::Unsupported("Windows Media Audio (WMA)".into())),
         Container::Ogg => match decode_ogg_opus(bytes) {
             Some(r) => r,
@@ -83,6 +82,9 @@ pub fn decode(bytes: &Bytes) -> Result<Pcm> {
             None => contained(|| decode_symphonia(bytes, "mkv")),
         },
         Container::Mp4 | Container::Unknown | Container::Mp3 if !crate::mp4guard::probe_fits(bytes) => {
+            Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()))
+        }
+        Container::Adts if !cfg!(feature = "patent-codecs") && !crate::mp4guard::probe_fits(bytes) => {
             Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()))
         }
         c => contained(|| decode_symphonia(bytes, c.name())),
@@ -186,6 +188,8 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
     }
     let opts = FormatOptions { enable_gapless: true, ..Default::default() };
     let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).map_err(|e| match e {
+        #[cfg(not(feature = "patent-codecs"))]
+        _ if disabled_raw_frame(bytes) => MediaError::CodecDisabled,
         SymError::Unsupported(_) => MediaError::Unsupported("this audio format".into()),
         other => sym_err(other),
     })?;
@@ -266,6 +270,38 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
     Ok(Pcm { rate, channels: channels.max(1), samples: out })
 }
 
+/// Validate the first raw frame with the same header rules as the shared Craft audio reader.
+#[cfg(not(feature = "patent-codecs"))]
+fn disabled_raw_frame(bytes: &[u8]) -> bool {
+    let bytes = crate::after_id3(bytes);
+    match *bytes {
+        [0xff, flags, profile, channel, size, fullness, _, ..] if flags & 0xf6 == 0xf0 && (profile >> 2) & 0xf < 13 => {
+            let length = (usize::from(channel & 3) << 11) | (usize::from(size) << 3) | usize::from(fullness >> 5);
+            let header = if flags & 1 == 0 { 9 } else { 7 };
+            length > header && length <= bytes.len()
+        }
+        [0x0b, 0x77, size_hi, size_lo, rate, version, _, ..] => {
+            let length = match version >> 3 {
+                0..=10 => {
+                    const KBPS: [usize; 19] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640];
+                    let code = usize::from(rate & 0x3f);
+                    let Some(&kbps) = KBPS.get(code / 2) else { return false };
+                    match rate >> 6 {
+                        0 => kbps * 4,
+                        1 => (kbps * 96_000 / 44_100 + (code & 1)) * 2,
+                        2 => kbps * 6,
+                        _ => return false,
+                    }
+                }
+                11..=16 if size_hi >> 6 != 3 && rate >> 4 != 0xf => (usize::from(u16::from_be_bytes([size_hi & 7, size_lo])) + 1) * 2,
+                _ => return false,
+            };
+            (8..=bytes.len()).contains(&length)
+        }
+        _ => false,
+    }
+}
+
 fn require_symphonia_codecs(tracks: &[symphonia::core::formats::Track]) -> Result<()> {
     if !cfg!(feature = "patent-codecs") && tracks.iter().any(|t| matches!(t.codec_params.codec, CODEC_TYPE_AAC | CODEC_TYPE_EAC3)) {
         return Err(MediaError::CodecDisabled);
@@ -283,7 +319,13 @@ pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str, require_codecs: bool) ->
         hint.with_extension(ext);
     }
     let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let Ok(probed) = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()) else { return Ok(None) };
+    let Ok(probed) = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()) else {
+        #[cfg(not(feature = "patent-codecs"))]
+        if require_codecs && disabled_raw_frame(bytes) {
+            return Err(MediaError::CodecDisabled);
+        }
+        return Ok(None);
+    };
     if require_codecs {
         require_symphonia_codecs(probed.format.tracks())?;
     }
