@@ -48,9 +48,16 @@ fn patent_codecs_are_refused_cleanly() {
     ];
     let mut failures = Vec::new();
     for (command, name, bytes) in cases {
-        let info = probe(&Arc::new(bytes.to_vec()));
+        let data = Arc::new(bytes.to_vec());
+        let info = probe(&data);
         if !matches!(info, Err(ref e) if e.to_string() == DISABLED) {
             failures.push(format!("{name}: probe returned {info:?}"));
+        }
+        if matches!(name.rsplit('.').next(), Some("aac" | "ac3" | "eac3")) {
+            let decoded = audio::decode(&data).map(|_| ());
+            if !matches!(decoded, Err(MediaError::CodecDisabled)) {
+                failures.push(format!("{name}: decode returned {decoded:?}"));
+            }
         }
         let reply = session.execute(command, &json!({"name": name, "data": base64_encode(bytes)}));
         if !matches!(reply, Err(ref e) if e.to_string().contains(DISABLED) && e.to_string().contains(name)) {
