@@ -96,3 +96,30 @@ fn an_existing_deck_opens_and_refuses_codec_dependent_commands() {
     }
     assert!(probe(&Arc::new(HEVC[..16].to_vec())).expect_err("truncated MP4").to_string().contains("can't be read"));
 }
+
+#[test]
+fn a_vorbis_import_wins_over_raw_codec_signatures() {
+    // The tone and prefixes reproduce the Craft Libraries reduced-reader regression fixtures.
+    let tone = include_bytes!("../../media/tests/fixtures/katwork-tone.ogg");
+    let mut session = Session::with_new();
+    let mut failures = Vec::new();
+    for (name, prefix) in [
+        ("เสียง Vorbis Dolby.ogg", [0x0b, 0x77, 0, 0, 0, 0x40, 0x40, 0]),
+        ("เสียง Vorbis ADTS.ogg", [0xff, 0xf1, 0x50, 0x80, 0x06, 0x1f, 0xfc, 0]),
+    ] {
+        let bytes = [&prefix[..], tone].concat();
+        let reply = session.execute("insert.audio", &json!({"name": name, "data": base64_encode(&bytes)}));
+        if !matches!(reply, Ok(ref result) if result["playable"] == true) {
+            failures.push(format!("{name}: insert returned {reply:?}"));
+        }
+        let pcm = audio::decode(&Arc::new(bytes));
+        if !matches!(pcm, Ok(ref pcm) if pcm.samples.iter().any(|sample| sample.abs() > 0.01)) {
+            failures.push(format!("{name}: the tone did not decode"));
+        }
+        let truncated = probe(&Arc::new(prefix.to_vec()));
+        if matches!(truncated, Err(ref error) if error.to_string() == DISABLED) {
+            failures.push(format!("{name}: an incomplete frame was called a disabled codec"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
