@@ -103,10 +103,9 @@ fn a_vorbis_import_wins_over_raw_codec_signatures() {
     let tone = include_bytes!("../../media/tests/fixtures/katwork-tone.ogg");
     let mut session = Session::with_new();
     let mut failures = Vec::new();
-    for (name, prefix) in [
-        ("เสียง Vorbis Dolby.ogg", [0x0b, 0x77, 0, 0, 0, 0x40, 0x40, 0]),
-        ("เสียง Vorbis ADTS.ogg", [0xff, 0xf1, 0x50, 0x80, 0x06, 0x1f, 0xfc, 0]),
-    ] {
+    for (name, prefix) in
+        [("เสียง Vorbis Dolby.ogg", [0x0b, 0x77, 0, 0, 0, 0x40, 0x40, 0]), ("เสียง Vorbis ADTS.ogg", [0xff, 0xf1, 0x50, 0x80, 0x06, 0x1f, 0xfc, 0])]
+    {
         let bytes = [&prefix[..], tone].concat();
         let reply = session.execute("insert.audio", &json!({"name": name, "data": base64_encode(&bytes)}));
         if !matches!(reply, Ok(ref result) if result["playable"] == true) {
