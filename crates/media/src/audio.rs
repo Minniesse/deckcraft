@@ -7,12 +7,16 @@
 use std::io::Cursor;
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_EAC3, CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, FormatReader};
+#[cfg(not(feature = "patent-codecs"))]
+use symphonia::core::io::ReadBytes;
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+#[cfg(not(feature = "patent-codecs"))]
+use symphonia::core::probe::{Instantiate, QueryDescriptor};
 
 use crate::{Bytes, Container, MediaError, Result};
 
@@ -82,6 +86,9 @@ pub fn decode(bytes: &Bytes) -> Result<Pcm> {
             None => contained(|| decode_symphonia(bytes, "mkv")),
         },
         Container::Mp4 | Container::Unknown | Container::Mp3 if !crate::mp4guard::probe_fits(bytes) => {
+            Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()))
+        }
+        Container::Adts if !cfg!(feature = "patent-codecs") && !crate::mp4guard::probe_fits(bytes) => {
             Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()))
         }
         c => contained(|| decode_symphonia(bytes, c.name())),
@@ -171,24 +178,56 @@ fn contained<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 /// Demux errors in a row after which a file is taken to have no more audio.
 const MAX_DEMUX_ERRORS: u32 = 64;
 
-fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
+fn open_symphonia(bytes: &Bytes, ext: &str) -> std::result::Result<Box<dyn FormatReader>, SymError> {
     let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
-    let mut hint = Hint::new();
-    match ext {
-        "unknown" => {}
-        "mp4" => {
-            hint.with_extension("mp4");
-        }
-        e => {
-            hint.with_extension(e);
+    let opts = FormatOptions { enable_gapless: true, ..Default::default() };
+    let metadata = MetadataOptions::default();
+    let probe = symphonia::default::get_probe();
+    #[cfg(not(feature = "patent-codecs"))]
+    if disabled_raw_frame(bytes) {
+        let mut mss = mss;
+        loop {
+            // Symphonia 0.5 can reach EOF while reading ahead to match a possible marker.
+            let found = match probe.next(&mut mss) {
+                Err(SymError::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Err(SymError::Unsupported("no audio container found"));
+                }
+                other => other?,
+            };
+            match found {
+                Instantiate::Format(open) => {
+                    let rest = bytes.get(mss.pos() as usize..).unwrap_or_default();
+                    let mpeg_marker =
+                        symphonia::default::formats::MpaReader::query().iter().flat_map(|desc| desc.markers).any(|marker| rest.starts_with(marker));
+                    return match open(mss, &opts) {
+                        // A sync pattern inside a raw frame is weaker evidence than a complete MPEG audio frame.
+                        Err(SymError::IoError(error)) if mpeg_marker && error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                            Err(SymError::Unsupported("no complete MPEG audio frame found"))
+                        }
+                        other => other,
+                    };
+                }
+                Instantiate::Metadata(open) => {
+                    open(&metadata).read_all(&mut mss)?;
+                }
+            }
         }
     }
-    let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).map_err(|e| match e {
+    let mut hint = Hint::new();
+    if ext != "unknown" {
+        hint.with_extension(ext);
+    }
+    probe.format(&hint, mss, &opts, &metadata).map(|probed| probed.format)
+}
+
+fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
+    let mut format = open_symphonia(bytes, ext).map_err(|e| match e {
+        #[cfg(not(feature = "patent-codecs"))]
+        SymError::Unsupported(_) if disabled_raw_frame(bytes) => MediaError::CodecDisabled,
         SymError::Unsupported(_) => MediaError::Unsupported("this audio format".into()),
         other => sym_err(other),
     })?;
-    let mut format = probed.format;
+    require_symphonia_codecs(format.tracks())?;
     let codecs = symphonia::default::get_codecs();
     // The first track we can decode (a video's audio track follows its video track).
     let (track_id, mut decoder) = format
@@ -264,20 +303,68 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
     Ok(Pcm { rate, channels: channels.max(1), samples: out })
 }
 
-/// Sample rate, channels and frame count from symphonia's container probe (no decoding).
-pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str) -> Option<(String, u32, u16, Option<u64>)> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
-    let mut hint = Hint::new();
-    if ext != "unknown" {
-        hint.with_extension(ext);
+/// Validate the first raw frame with the same header rules as the shared Craft audio reader.
+#[cfg(not(feature = "patent-codecs"))]
+fn disabled_raw_frame(bytes: &[u8]) -> bool {
+    let bytes = crate::after_id3(bytes);
+    match *bytes {
+        [0xff, flags, profile, channel, size, fullness, _, ..] if flags & 0xf6 == 0xf0 && (profile >> 2) & 0xf < 13 => {
+            let length = (usize::from(channel & 3) << 11) | (usize::from(size) << 3) | usize::from(fullness >> 5);
+            let header = if flags & 1 == 0 { 9 } else { 7 };
+            length > header && length <= bytes.len()
+        }
+        [0x0b, 0x77, size_hi, size_lo, rate, version, _, ..] => {
+            let length = match version >> 3 {
+                0..=10 => {
+                    const KBPS: [usize; 19] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640];
+                    let code = usize::from(rate & 0x3f);
+                    let Some(&kbps) = KBPS.get(code / 2) else { return false };
+                    match rate >> 6 {
+                        0 => kbps * 4,
+                        1 => (kbps * 96_000 / 44_100 + (code & 1)) * 2,
+                        2 => kbps * 6,
+                        _ => return false,
+                    }
+                }
+                11..=16 if size_hi >> 6 != 3 && rate >> 4 != 0xf => (usize::from(u16::from_be_bytes([size_hi & 7, size_lo])) + 1) * 2,
+                _ => return false,
+            };
+            (8..=bytes.len()).contains(&length)
+        }
+        _ => false,
     }
-    let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).ok()?;
+}
+
+fn require_symphonia_codecs(tracks: &[symphonia::core::formats::Track]) -> Result<()> {
+    if !cfg!(feature = "patent-codecs") && tracks.iter().any(|t| matches!(t.codec_params.codec, CODEC_TYPE_AAC | CODEC_TYPE_EAC3)) {
+        return Err(MediaError::CodecDisabled);
+    }
+    Ok(())
+}
+
+type AudioHeader = (String, u32, u16, Option<u64>);
+
+/// Sample rate, channels and frame count from symphonia's container probe (no decoding).
+pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str, require_codecs: bool) -> Result<Option<AudioHeader>> {
+    let format = match open_symphonia(bytes, ext) {
+        Ok(format) => format,
+        #[cfg(not(feature = "patent-codecs"))]
+        Err(error) if require_codecs && disabled_raw_frame(bytes) => {
+            return Err(match error {
+                SymError::Unsupported(_) => MediaError::CodecDisabled,
+                other => sym_err(other),
+            });
+        }
+        Err(_) => return Ok(None),
+    };
+    if require_codecs {
+        require_symphonia_codecs(format.tracks())?;
+    }
     let codecs = symphonia::default::get_codecs();
-    let t = probed.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?;
+    let Some(t) = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL) else { return Ok(None) };
     let p = &t.codec_params;
     let name = codecs.get_codec(p.codec).map(|d| d.short_name.to_string()).unwrap_or_else(|| "unknown".into());
-    Some((name, p.sample_rate.unwrap_or(0), p.channels.map(|c| c.count() as u16).unwrap_or(0), p.n_frames))
+    Ok(Some((name, p.sample_rate.unwrap_or(0), p.channels.map(|c| c.count() as u16).unwrap_or(0), p.n_frames)))
 }
 
 /// Interleaved PCM resampled (linear) to `rate`.

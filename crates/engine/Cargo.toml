@@ -8,6 +8,10 @@ description = "DeckCraft engine: sessions, undo history, selection, the command 
 [lints]
 workspace = true
 
+[features]
+default = ["patent-codecs"]
+patent-codecs = ["deckcraft-media/patent-codecs"]
+
 [dependencies]
 craft-mime = { workspace = true }
 deckcraft-geom = { workspace = true }

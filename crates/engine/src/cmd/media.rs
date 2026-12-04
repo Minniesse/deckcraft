@@ -58,7 +58,14 @@ fn target(s: &Session, p: &Value, cmd: &str) -> Result<(ShapeId, MediaClip)> {
 }
 
 fn request(s: &mut Session, p: &Value, cmd: &str, action: &str, ms: Option<u64>) -> Result<Value> {
-    let (shape, _) = target(s, p, cmd)?;
+    let (shape, clip) = target(s, p, cmd)?;
+    if !cfg!(feature = "patent-codecs")
+        && matches!(action, "play" | "toggle" | "seek")
+        && let Some(item) = s.doc()?.doc.media(clip.media)
+        && let Err(e @ deckcraft_media::MediaError::CodecDisabled) = deckcraft_media::probe(&item.data)
+    {
+        return Err(bad(cmd, format!("{}: {e}", item.name)));
+    }
     s.ui_requests.push(UiRequest::Media { action: action.into(), shape, ms });
     Ok(json!({"id": shape}))
 }
@@ -136,8 +143,15 @@ fn poster_frame(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("media.posterFrame", "only videos have poster frames"));
     }
     let ms = ms_param(p, "ms").or_else(|| s.media_status.get(&id).map(|st: &MediaStatus| st.position_ms)).unwrap_or(0);
-    let data = s.doc()?.doc.media(m.media).map(|i| i.data.clone()).ok_or_else(|| EngineError::Other("the media data is missing".into()))?;
-    let png = poster_png(&data, ms).ok_or_else(|| EngineError::Other("no frame could be decoded there".into()))?;
+    let item = s.doc()?.doc.media(m.media).ok_or_else(|| EngineError::Other("the media data is missing".into()))?;
+    let png = match deckcraft_media::poster_png(&item.data, ms as f64 / 1000.0) {
+        Ok(png) => png,
+        Err(e @ deckcraft_media::MediaError::CodecDisabled) => return Err(bad("media.posterFrame", format!("{}: {e}", item.name))),
+        Err(e) => {
+            log::info!("no poster frame: {e}");
+            return Err(EngineError::Other("no frame could be decoded there".into()));
+        }
+    };
     let name = format!("poster{id}.png");
     let poster = s.edit(|doc, _| doc.add_media(&name, "image/png", png).ok_or_else(|| bad("media.posterFrame", NO_ID_SPACE)))?;
     edit_shapes(s, &json!({"id": id}), "media.posterFrame", |sh| {
@@ -235,8 +249,8 @@ mod tests {
     #[test]
     fn a_video_reopened_from_pptx_keeps_its_length_and_size() {
         let mut s = Session::with_new();
-        let clip = include_bytes!("../../../media/tests/fixtures/clip-h264.mp4");
-        s.execute("insert.video", &json!({"name": "clip.mp4", "data": base64_encode(clip)})).expect("insert");
+        let clip = include_bytes!("../../../media/tests/fixtures/clip-vp9.webm");
+        s.execute("insert.video", &json!({"name": "clip.webm", "data": base64_encode(clip)})).expect("insert");
         let before = s.execute("media.info", &json!({})).expect("info");
         assert!(before["durationMs"].as_u64().is_some_and(|ms| ms > 0));
         let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).expect("save");

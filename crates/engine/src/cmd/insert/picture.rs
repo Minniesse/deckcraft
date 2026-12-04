@@ -167,6 +167,7 @@ fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
     let has_video = info.as_ref().is_ok_and(|i| i.video.is_some());
     let has_audio = info.as_ref().is_ok_and(|i| i.audio.is_some());
     match &info {
+        Err(e @ deckcraft_media::MediaError::CodecDisabled) => return Err(bad(cmd, format!("{name}: {e}"))),
         Ok(_) if video && !has_video => return Err(bad(cmd, format!("{name} has no video"))),
         Ok(_) if !video && !has_audio && !has_video => return Err(bad(cmd, format!("{name} has no audio"))),
         // Not something we can read: embed it anyway when the type says it's media (it still

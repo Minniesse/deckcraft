@@ -13,8 +13,26 @@ jobs:
   no-marks:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","agentos"]') || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           clean: true
       - run: bash scripts/check-no-marks.sh --self-test
       - run: bash scripts/check-no-marks.sh
+  katwork-profile:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
+      - name: Check codec features in both KatWork build graphs
+        run: |
+          bash scripts/test-katwork-profile.sh
+          bash scripts/katwork-profile.sh
+      - name: Exercise the codec gate
+        run: |
+          set -o pipefail
+          cargo test --locked -p deckcraft-engine --no-default-features --test katwork_codecs 2>&1 | tee katwork-codecs.log
+          grep -Eq '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' katwork-codecs.log
+      - run: cargo build --locked -p deckcraft-cli --no-default-features
+      - run: cargo build --locked -p deckcraft-web --no-default-features --target wasm32-unknown-unknown

@@ -48,7 +48,7 @@ fn ms(secs: f64) -> u64 {
 
 /// Probe `bytes`.
 pub fn probe(bytes: &Bytes) -> Result<MediaInfo> {
-    let mut info = probe_headers(bytes)?;
+    let mut info = probe_inner(bytes, true)?;
     if info.duration_ms == 0 && info.audio.as_ref().is_some_and(|a| a.decodable) && info.video.is_none() {
         // No length in the header (raw MP3 / ADTS without an index): decode to measure.
         if let Ok(pcm) = crate::audio::decode(bytes) {
@@ -61,10 +61,18 @@ pub fn probe(bytes: &Bytes) -> Result<MediaInfo> {
 /// [`probe`] from the headers alone, without decoding: a raw MP3 or ADTS stream without an
 /// index reports a `duration_ms` of 0.
 pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
+    probe_inner(bytes, false)
+}
+
+fn probe_inner(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
     let c = Container::sniff(bytes);
+    #[cfg(not(feature = "patent-codecs"))]
+    if require_codecs && c == Container::Unknown && excluded_other_stream(bytes) {
+        return Err(MediaError::CodecDisabled);
+    }
     let mut info = match c {
-        Container::Mp4 => probe_mp4(bytes)?,
-        Container::Matroska => probe_mkv(bytes)?,
+        Container::Mp4 => probe_mp4(bytes, require_codecs)?,
+        Container::Matroska => probe_mkv(bytes, require_codecs)?,
         Container::Asf => probe_asf(bytes)?,
         Container::Ogg => probe_ogg(bytes).unwrap_or_else(|| MediaInfo { container: "ogg", ..Default::default() }),
         _ => MediaInfo { container: c.name(), ..Default::default() },
@@ -72,11 +80,14 @@ pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
     if info.audio.is_none() && info.video.is_none() || info.audio.as_ref().is_some_and(|a| a.sample_rate == 0) {
         // Plain audio files (and anything our demuxers didn't describe): symphonia's probe.
         // Symphonia opens an MP4 wherever its probe finds an `ftyp` (after leading ID3v2 tags too); other known containers (a WAV's audio bytes can spell an `ftyp`) skip the check.
-        if matches!(c, Container::Mp4 | Container::Unknown | Container::Mp3) && !crate::mp4guard::probe_fits(bytes) {
+        if (matches!(c, Container::Mp4 | Container::Unknown | Container::Mp3) || c == Container::Adts && !cfg!(feature = "patent-codecs"))
+            && !crate::mp4guard::probe_fits(bytes)
+        {
             return Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()));
         }
-        let (codec, rate, channels, frames) = std::panic::catch_unwind(|| crate::audio::probe_symphonia(bytes, c.name()))
+        let (codec, rate, channels, frames) = std::panic::catch_unwind(|| crate::audio::probe_symphonia(bytes, c.name(), require_codecs))
             .ok()
+            .transpose()?
             .flatten()
             .ok_or_else(|| MediaError::Unsupported("this kind of media file".into()))?;
         info.audio = Some(AudioInfo { codec: codec_label(&codec), sample_rate: rate, channels, decodable: true });
@@ -88,6 +99,52 @@ pub fn probe_headers(bytes: &Bytes) -> Result<MediaInfo> {
         }
     }
     Ok(info)
+}
+
+#[cfg(not(feature = "patent-codecs"))]
+fn excluded_other_stream(bytes: &[u8]) -> bool {
+    use craft_media::{CodecId, avi, mpegts};
+
+    let excluded = |codec| {
+        matches!(
+            codec,
+            CodecId::H264 | CodecId::Hevc | CodecId::Aac | CodecId::Ac3 | CodecId::Eac3 | CodecId::ProRes | CodecId::Dnxhd | CodecId::Mpeg2Video
+        )
+    };
+    if avi::sniff(bytes) {
+        return avi::open(bytes).is_ok_and(|avi| avi.streams.iter().any(|stream| excluded(stream.codec_params().codec)));
+    }
+    if mpegts::sniff(bytes).is_some() {
+        return mpegts::open(bytes).is_ok_and(|file| file.streams.iter().any(|stream| excluded(stream.codec.codec_id())));
+    }
+    let head = &bytes[..bytes.len().min(64 * 1024)];
+    let zeros = head.iter().take_while(|&&byte| byte == 0).count();
+    if zeros < 2 || head.get(zeros) != Some(&1) {
+        return false;
+    }
+    // Require a pair of parameter sets in the Annex B prefix to distinguish video from
+    // other data that happens to start with the same start code.
+    let mut avc = [false; 2];
+    let mut hevc = [false; 2];
+    for nal in craft_media::bitstream::annexb_nals(head) {
+        let [first, second, ..] = *nal else { continue };
+        if first & 0x80 != 0 {
+            continue;
+        }
+        match first & 0x1f {
+            7 => avc[0] = true,
+            8 => avc[1] = true,
+            _ => {}
+        }
+        if second & 7 != 0 {
+            match (first >> 1) & 0x3f {
+                33 => hevc[0] = true,
+                34 => hevc[1] = true,
+                _ => {}
+            }
+        }
+    }
+    avc == [true; 2] || hevc == [true; 2]
 }
 
 fn codec_label(short: &str) -> String {
@@ -105,10 +162,51 @@ fn codec_label(short: &str) -> String {
     }
 }
 
-fn probe_mp4(bytes: &Bytes) -> Result<MediaInfo> {
+pub(crate) fn require_mp4_codecs(file: &craft_media::isobmff::Mp4File) -> Result<()> {
+    use craft_media::isobmff::CodecConfig;
+    if !cfg!(feature = "patent-codecs")
+        && file.tracks.iter().flat_map(|t| &t.entries).any(|e| {
+            matches!(
+                e.codec,
+                CodecConfig::Avc(_)
+                    | CodecConfig::Hevc(_)
+                    | CodecConfig::Aac(_)
+                    | CodecConfig::Ac3 { .. }
+                    | CodecConfig::Eac3 { .. }
+                    | CodecConfig::ProRes { .. }
+                    | CodecConfig::Dnx { .. }
+                    | CodecConfig::Apv(_)
+            ) || matches!(&e.format.0, b"mp2v" | b"mpg2")
+        })
+    {
+        return Err(MediaError::CodecDisabled);
+    }
+    Ok(())
+}
+
+pub(crate) fn require_mkv_codecs(file: &craft_media::matroska::MkvFile) -> Result<()> {
+    use craft_media::matroska::Codec;
+    if !cfg!(feature = "patent-codecs")
+        && file.tracks.iter().any(|t| {
+            matches!(
+                t.codec,
+                Codec::Avc { .. } | Codec::Hevc { .. } | Codec::Aac { .. } | Codec::Ac3 | Codec::Eac3 | Codec::ProRes { .. } | Codec::Apv { .. }
+            ) || matches!(&t.codec, Codec::Other(id) if id == "V_MPEG2" || id == "V_MPEG1")
+                || matches!(&t.codec, Codec::VfwFourcc { fourcc, .. } if matches!(fourcc, b"AVdn" | b"AVdh"))
+        })
+    {
+        return Err(MediaError::CodecDisabled);
+    }
+    Ok(())
+}
+
+fn probe_mp4(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
     use craft_media::isobmff::{CodecConfig, TrackKind};
     let src: &[u8] = bytes;
     let f = craft_media::isobmff::open(src).map_err(|e| MediaError::Corrupt(e.to_string()))?;
+    if require_codecs {
+        require_mp4_codecs(&f)?;
+    }
     let mut info = MediaInfo { container: if f.is_quicktime { "mov" } else { "mp4" }, ..Default::default() };
     let mut dur = if f.timescale > 0 { f.duration as f64 / f.timescale as f64 } else { 0.0 };
     if let Some(ti) = f.track_of_kind(TrackKind::Video) {
@@ -116,7 +214,8 @@ fn probe_mp4(bytes: &Bytes) -> Result<MediaInfo> {
         let secs = if t.timescale > 0 { t.duration as f64 / t.timescale as f64 } else { 0.0 };
         if let Some(e) = t.entries.first() {
             let (w, h) = e.video.as_ref().map(|v| (v.width as u32, v.height as u32)).unwrap_or((t.width, t.height));
-            let decodable = matches!(e.codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Vp9(_) | CodecConfig::Av1(_));
+            let decodable = matches!(e.codec, CodecConfig::Vp9(_) | CodecConfig::Av1(_))
+                || cfg!(feature = "patent-codecs") && matches!(e.codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_));
             let frames = t.samples.len() as u64;
             info.video = Some(VideoInfo {
                 codec: codec_name(&e.codec),
@@ -133,8 +232,8 @@ fn probe_mp4(bytes: &Bytes) -> Result<MediaInfo> {
         let t = &f.tracks[ti];
         if let Some(e) = t.entries.first() {
             let (rate, channels) = e.audio.as_ref().map(|a| (a.sample_rate.round() as u32, a.channels as u16)).unwrap_or((0, 0));
-            let decodable =
-                matches!(e.codec, CodecConfig::Aac(_) | CodecConfig::Mp3 | CodecConfig::Pcm(_) | CodecConfig::Alac { .. } | CodecConfig::Flac(_));
+            let decodable = matches!(e.codec, CodecConfig::Mp3 | CodecConfig::Pcm(_) | CodecConfig::Alac { .. } | CodecConfig::Flac(_))
+                || cfg!(feature = "patent-codecs") && matches!(e.codec, CodecConfig::Aac(_));
             info.audio = Some(AudioInfo { codec: codec_name(&e.codec), sample_rate: rate, channels, decodable });
         }
         if t.timescale > 0 {
@@ -145,10 +244,13 @@ fn probe_mp4(bytes: &Bytes) -> Result<MediaInfo> {
     Ok(info)
 }
 
-fn probe_mkv(bytes: &Bytes) -> Result<MediaInfo> {
+fn probe_mkv(bytes: &Bytes, require_codecs: bool) -> Result<MediaInfo> {
     use craft_media::matroska::{Codec, TrackKind};
     let src: &[u8] = bytes;
     let f = craft_media::matroska::open(src).map_err(|e| MediaError::Corrupt(e.to_string()))?;
+    if require_codecs {
+        require_mkv_codecs(&f)?;
+    }
     let mut info = MediaInfo { container: if f.is_webm() { "webm" } else { "matroska" }, ..Default::default() };
     let dur = f.duration_ns().map(|n| n as f64 / 1e9).unwrap_or(0.0);
     info.duration_ms = ms(dur);
@@ -160,7 +262,8 @@ fn probe_mkv(bytes: &Bytes) -> Result<MediaInfo> {
             _ if dur > 0.0 => frames as f64 / dur,
             _ => 0.0,
         };
-        let decodable = matches!(t.codec, Codec::Avc { .. } | Codec::Hevc { .. } | Codec::Vp9 { .. } | Codec::Av1 { .. });
+        let decodable = matches!(t.codec, Codec::Vp9 { .. } | Codec::Av1 { .. })
+            || cfg!(feature = "patent-codecs") && matches!(t.codec, Codec::Avc { .. } | Codec::Hevc { .. });
         info.video = Some(VideoInfo { codec: mkv_codec_name(&t.codec), width: w, height: h, fps, frames, decodable });
     }
     if let Some(t) = f.tracks.iter().find(|t| t.kind == TrackKind::Audio) {
@@ -170,8 +273,8 @@ fn probe_mkv(bytes: &Bytes) -> Result<MediaInfo> {
             .map(|a| (a.output_sampling_frequency.unwrap_or(a.sampling_frequency).round() as u32, a.channels as u16))
             .unwrap_or((0, 0));
         let rate = if matches!(t.codec, Codec::Opus { .. }) { 48_000 } else { rate };
-        let decodable =
-            matches!(t.codec, Codec::Opus { .. } | Codec::Vorbis { .. } | Codec::Aac { .. } | Codec::Flac { .. } | Codec::Mp3 | Codec::Pcm { .. });
+        let decodable = matches!(t.codec, Codec::Opus { .. } | Codec::Vorbis { .. } | Codec::Flac { .. } | Codec::Mp3 | Codec::Pcm { .. })
+            || cfg!(feature = "patent-codecs") && matches!(t.codec, Codec::Aac { .. });
         info.audio = Some(AudioInfo { codec: mkv_codec_name(&t.codec), sample_rate: rate, channels, decodable });
     }
     Ok(info)

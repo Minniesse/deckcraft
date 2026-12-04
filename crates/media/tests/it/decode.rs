@@ -139,6 +139,7 @@ fn mp3() {
 }
 
 #[test]
+#[cfg(feature = "patent-codecs")]
 fn aac_m4a_and_adts() {
     check_tone("m4a", &fixture("tone.m4a"), 44_100, 1);
     let adts = fixture("tone.aac");
@@ -308,6 +309,7 @@ fn check_video(name: &str, w: u32, h: u32, frames: usize, codec: &str) {
 }
 
 #[test]
+#[cfg(feature = "patent-codecs")]
 fn h264_mp4_with_b_frames_and_aac_audio() {
     check_video("clip-h264.mp4", 64, 48, 5, "H.264");
     // Its audio track decodes too.
@@ -319,12 +321,14 @@ fn h264_mp4_with_b_frames_and_aac_audio() {
 }
 
 #[test]
+#[cfg(feature = "patent-codecs")]
 fn h264_mov() {
     check_video("clip-h264.mov", 64, 48, 6, "H.264");
     assert_eq!(probe(&fixture("clip-h264.mov")).map(|i| i.container), Ok("mov"));
 }
 
 #[test]
+#[cfg(feature = "patent-codecs")]
 fn hevc_mp4() {
     check_video("clip-hevc.mp4", 64, 48, 6, "HEVC");
 }
@@ -345,6 +349,7 @@ fn av1_mkv() {
 }
 
 #[test]
+#[cfg(feature = "patent-codecs")]
 fn video_feed_follows_the_clock() {
     let mut feed = deckcraft_media::VideoFeed::new(fixture("clip-h264.mov")).expect("feed");
     assert_eq!(feed.size(), (64, 48));

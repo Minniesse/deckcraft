@@ -13,6 +13,10 @@ workspace = true
 name = "deckcraft-cli"
 path = "src/main.rs"
 
+[features]
+default = ["patent-codecs"]
+patent-codecs = ["deckcraft-engine/patent-codecs"]
+
 [dependencies]
 deckcraft-engine = { workspace = true }
 deckcraft-mcp = { workspace = true }
